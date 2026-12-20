@@ -1,8 +1,9 @@
 # Node.js backend
-backend/node_modules/
-backend/uploads/
-backend/data/calls.json
-backend/.env
+node_modules/
+uploads/
+data/calls.json
+.env
+.env.example
 
 # Android build & signing artifacts
 android-companion/.gradle/

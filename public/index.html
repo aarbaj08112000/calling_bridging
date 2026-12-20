@@ -1,0 +1,263 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>CRM Calling Console — Dual Architecture</title>
+  <script src="https://cdn.jsdelivr.net/npm/jssip@3.10.1/dist/jssip.min.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/qrcode@1.5.4/build/qrcode.min.js"></script>
+  <style>
+    :root {
+      --bg: #0f172a;
+      --card: #1e293b;
+      --border: #334155;
+      --text: #f8fafc;
+      --muted: #94a3b8;
+      --accent: #3b82f6;
+      --green: #22c55e;
+      --red: #ef4444;
+      --amber: #f59e0b;
+    }
+    * { box-sizing: border-box; font-family: system-ui, -apple-system, sans-serif; }
+    body { margin: 0; background: var(--bg); color: var(--text); padding: 24px; }
+    .container { max-width: 1120px; margin: 0 auto; display: grid; gap: 20px; }
+    header { display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 12px; }
+    h1 { margin: 0; font-size: 1.4rem; }
+    .badge { padding: 4px 10px; border-radius: 999px; font-size: 0.8rem; background: var(--card); border: 1px solid var(--border); }
+    .badge.ok { border-color: var(--green); color: var(--green); }
+    .tabs { display: flex; gap: 8px; }
+    .tab { padding: 10px 16px; border-radius: 8px; border: 1px solid var(--border); background: var(--card); color: var(--muted); cursor: pointer; font-weight: 600; }
+    .tab.active { background: var(--accent); color: white; border-color: var(--accent); }
+    .grid { display: grid; grid-template-columns: 1fr 1fr; gap: 20px; }
+    @media (max-width: 820px) { .grid { grid-template-columns: 1fr; } }
+    .card { background: var(--card); border: 1px solid var(--border); border-radius: 12px; padding: 18px; }
+    .card h2 { margin: 0 0 12px; font-size: 1.05rem; }
+    label { display: block; font-size: 0.82rem; color: var(--muted); margin: 10px 0 4px; }
+    input, select { width: 100%; padding: 10px; border-radius: 8px; border: 1px solid var(--border); background: #0f172a; color: var(--text); font-size: 0.95rem; }
+    .row { display: flex; gap: 10px; margin-top: 14px; flex-wrap: wrap; }
+    button { padding: 10px 16px; border: none; border-radius: 8px; font-weight: 600; cursor: pointer; color: white; }
+    .btn-call { background: var(--green); }
+    .btn-hangup { background: var(--red); }
+    .btn-answer { background: var(--amber); color: #0f172a; }
+    .btn-secondary { background: #475569; }
+    button:disabled { opacity: 0.45; cursor: not-allowed; }
+    .status-box { padding: 12px; border-radius: 8px; background: #0f172a; border: 1px solid var(--border); margin-top: 10px; font-size: 0.9rem; }
+    .tip { font-size: 0.82rem; color: var(--muted); margin-top: 10px; line-height: 1.4; }
+    table { width: 100%; border-collapse: collapse; font-size: 0.88rem; }
+    th, td { text-align: left; padding: 10px 8px; border-bottom: 1px solid var(--border); }
+    th { color: var(--muted); font-weight: 600; }
+    audio { height: 32px; width: 220px; }
+    .hidden { display: none; }
+    .modal-backdrop { position: fixed; inset: 0; background: rgba(15, 23, 42, 0.78); display: flex; align-items: center; justify-content: center; z-index: 9999; }
+    .modal-backdrop.hidden { display: none; }
+    .modal-card { background: var(--card); border: 2px solid var(--amber); border-radius: 16px; padding: 24px 28px; width: 360px; max-width: 92vw; text-align: center; box-shadow: 0 20px 50px rgba(0,0,0,0.5); }
+    .modal-card h3 { margin: 0 0 8px; color: var(--amber); font-size: 1.2rem; }
+    .modal-card .caller { font-size: 1.35rem; font-weight: 700; margin: 10px 0 4px; }
+    .modal-card .sub { color: var(--muted); font-size: 0.9rem; margin-bottom: 18px; }
+  </style>
+</head>
+<body>
+  <div class="container">
+    <header>
+      <h1>CRM Calling Console</h1>
+      <div style="display:flex; gap:10px; align-items:center; flex-wrap:wrap;">
+        <span id="userBadge" class="badge">User: -</span>
+        <button class="btn-secondary" style="padding:6px 12px; font-size:0.82rem;" onclick="openQrModal()">Bind Phone (QR)</button>
+        <button class="btn-secondary" style="padding:6px 12px; font-size:0.82rem;" onclick="openLoginModal()">Switch User</button>
+        <span id="wsStatus" class="badge">WS: Connecting...</span>
+        <span id="deviceCount" class="badge">Android Devices: 0</span>
+      </div>
+    </header>
+
+    <div class="tabs">
+      <button class="tab active" onclick="switchTab('android')">Option A: Android SIM Bridge</button>
+      <button class="tab" onclick="switchTab('asterisk')">Option B: GSM Gateway + Asterisk WebRTC</button>
+    </div>
+
+    <!-- OPTION A: ANDROID COMPANION -->
+    <div id="tab-android" class="grid">
+      <div class="card">
+        <h2>Click-to-Call (Mobile SIM)</h2>
+        <label>Select Device &amp; SIM (supports 3+ SIMs across phones)</label>
+        <select id="androidSimSelect">
+          <option value="">Waiting for Android Companion App...</option>
+        </select>
+
+        <div style="display:flex; align-items:center; gap:8px; margin-top:10px;">
+          <input id="autoFailover" type="checkbox" checked style="width:auto;" />
+          <label for="autoFailover" style="margin:0; cursor:pointer;">Auto-forward outbound call to another SIM/phone if busy</label>
+        </div>
+
+        <label>Fallback Device &amp; SIM (if primary is busy)</label>
+        <select id="fallbackSimSelect">
+          <option value="">Auto-pick any idle connected phone</option>
+        </select>
+
+        <label>Contact Name (optional)</label>
+        <input id="androidContact" type="text" placeholder="e.g. Rahul Sharma" />
+
+        <label>Phone Number</label>
+        <input id="androidNumber" type="tel" placeholder="+919876543210" />
+
+        <div class="row">
+          <button class="btn-call" onclick="androidDial()">Call via Mobile SIM</button>
+          <button class="btn-answer" onclick="androidAnswer()">Answer in CRM</button>
+          <button class="btn-hangup" onclick="androidHangup()">Disconnect</button>
+        </div>
+
+        <p class="tip">
+          <strong>PC Audio Tip:</strong> Pair your Android phone with this PC via <strong>Bluetooth (HFP)</strong> or Windows Phone Link so you can listen and speak from your PC headset while the call runs on your normal mobile SIM.
+        </p>
+      </div>
+
+      <div class="card">
+        <h2>Live Mobile Call State</h2>
+        <div id="androidCallState" class="status-box">Idle — no active call.</div>
+        <div class="status-box" id="androidDevicesList" style="margin-top:12px;">
+          <strong>Connected Phones:</strong> None
+        </div>
+
+        <div style="margin-top:14px; padding-top:12px; border-top:1px solid var(--border);">
+          <strong style="font-size:0.9rem;">Incoming Busy Call Forward Manager</strong>
+          <label>Forward To User / Backup Number (when selected SIM is busy)</label>
+          <div class="row" style="margin-top:4px;">
+            <input id="forwardToNumber" type="tel" placeholder="e.g. 9405843312" style="flex:1;" />
+            <button class="btn-secondary" onclick="enableBusyForward()">Enable Forward</button>
+            <button class="btn-hangup" onclick="disableBusyForward()">Disable</button>
+          </div>
+          <p class="tip" style="margin-top:6px;">
+            Sends carrier MMI code (<code>*67*number#</code> / <code>#67#</code>) on the selected SIM so incoming customer calls automatically ring the backup user's phone when this SIM is busy.
+          </p>
+        </div>
+      </div>
+    </div>
+
+    <!-- OPTION B: ASTERISK + GSM GATEWAY WEBRTC -->
+    <div id="tab-asterisk" class="grid hidden">
+      <div class="card">
+        <h2>Browser WebRTC Dialer (GSM Gateway SIMs)</h2>
+        <label>Asterisk WSS URL</label>
+        <input id="sipWss" type="text" value="wss://localhost:8089/ws" />
+        <label>SIP URI &amp; Password</label>
+        <div class="row" style="margin-top:4px;">
+          <input id="sipUri" type="text" value="sip:1001@localhost" style="flex:1;" />
+          <input id="sipPass" type="password" value="crm1001secret" style="flex:1;" />
+        </div>
+        <div class="row">
+          <button class="btn-secondary" onclick="sipConnect()">Connect WebRTC</button>
+          <span id="sipStatus" class="badge">Disconnected</span>
+        </div>
+
+        <label>Select Physical SIM Port (GSM Gateway)</label>
+        <select id="gsmSimPrefix">
+          <option value="1">SIM 1 (Prefix *1)</option>
+          <option value="2">SIM 2 (Prefix *2)</option>
+          <option value="3">SIM 3 (Prefix *3)</option>
+        </select>
+
+        <label>Destination Number</label>
+        <input id="sipNumber" type="tel" placeholder="9876543210" />
+
+        <div class="row">
+          <button class="btn-call" onclick="sipDial()">Call in Browser</button>
+          <button class="btn-answer" onclick="sipAnswer()">Answer</button>
+          <button class="btn-hangup" onclick="sipHangup()">Disconnect</button>
+        </div>
+        <audio id="remoteAudio" autoplay></audio>
+      </div>
+
+      <div class="card">
+        <h2>WebRTC Session Status</h2>
+        <div id="sipCallState" class="status-box">Not registered to Asterisk.</div>
+        <p class="tip">
+          Calls go out through the physical SIMs inside your 4-port GSM-to-SIP Gateway. Audio, Answer, Disconnect, and Server-Side Recording all run natively in this browser tab.
+        </p>
+      </div>
+    </div>
+
+    <!-- SHARED CALL LOG + RECORDINGS -->
+    <div class="card">
+      <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:10px; margin-bottom:12px;">
+        <h2 style="margin:0;">Call History &amp; Recordings (From / To / Contact)</h2>
+        <div style="display:flex; align-items:center; gap:8px;">
+          <label for="callFilterDevice" style="margin:0;">Filter by Phone:</label>
+          <select id="callFilterDevice" onchange="renderCallsTable()" style="width:auto; min-width:190px;">
+            <option value="">All Connected Phones</option>
+          </select>
+        </div>
+      </div>
+      <div style="overflow-x:auto;">
+        <table>
+          <thead>
+            <tr>
+              <th>Time</th>
+              <th>User</th>
+              <th>Source</th>
+              <th>From (SIM)</th>
+              <th>To / Contact</th>
+              <th>Direction</th>
+              <th>Duration</th>
+              <th>Recording</th>
+            </tr>
+          </thead>
+          <tbody id="callsTableBody">
+            <tr><td colspan="8" style="color:var(--muted);">Loading calls...</td></tr>
+          </tbody>
+        </table>
+      </div>
+    </div>
+  </div>
+
+  <!-- LOGIN MODAL -->
+  <div id="loginModal" class="modal-backdrop hidden">
+    <div class="modal-card" style="border-color:var(--accent);">
+      <h3 style="color:var(--text);">Salesperson CRM Login</h3>
+      <p class="sub">Calls, incoming popups, and recordings are isolated per user.</p>
+      <label style="text-align:left;">User ID / Username</label>
+      <input id="loginUserId" type="text" placeholder="e.g. rahul, priya, or admin" />
+      <div class="row" style="justify-content:center; margin-top:12px;">
+        <button class="btn-secondary" onclick="quickLogin('rahul')">rahul</button>
+        <button class="btn-secondary" onclick="quickLogin('priya')">priya</button>
+        <button class="btn-secondary" onclick="quickLogin('admin')">admin</button>
+      </div>
+      <div class="row" style="justify-content:center;">
+        <button class="btn-call" style="width:100%;" onclick="submitLogin()">Login to CRM</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- QR BINDING MODAL -->
+  <div id="qrModal" class="modal-backdrop hidden">
+    <div class="modal-card" style="border-color:var(--accent); width:390px;">
+      <h3 style="color:var(--text);">Bind Mobile Phone via QR</h3>
+      <p id="qrUserText" class="sub">Scan this QR code in CRM Calling Bridge on your phone.</p>
+      <div style="background:white; padding:12px; border-radius:12px; display:inline-block; margin:6px 0;">
+        <canvas id="qrCanvas"></canvas>
+      </div>
+      <div id="qrCodeText" style="font-size:1.1rem; font-weight:700; letter-spacing:2px; margin-top:8px; color:var(--green);"></div>
+      <p class="tip" style="margin-top:6px;">
+        Server URL in QR: <span id="qrServerUrl"></span>
+      </p>
+      <div class="row" style="justify-content:center;">
+        <button class="btn-secondary" onclick="closeQrModal()">Close</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- INCOMING CALL POPUP -->
+  <div id="incomingModal" class="modal-backdrop hidden">
+    <div class="modal-card">
+      <h3>Incoming Call</h3>
+      <div id="incomingCaller" class="caller">Unknown Number</div>
+      <div id="incomingDevice" class="sub">Mobile SIM</div>
+      <div class="row" style="justify-content:center;">
+        <button class="btn-call" onclick="answerIncomingPopup()">Pick Up Call</button>
+        <button class="btn-hangup" onclick="rejectIncomingPopup()">Reject / Cut</button>
+      </div>
+    </div>
+  </div>
+
+  <script src="/app.js"></script>
+</body>
+</html>
+
