@@ -1,0 +1,25 @@
+# Node.js backend
+backend/node_modules/
+backend/uploads/
+backend/data/calls.json
+backend/.env
+
+# Android build & signing artifacts
+android-companion/.gradle/
+android-companion/build/
+android-companion/app/build/
+android-companion/local.properties
+android-companion/*.jks
+android-companion/*.keystore
+*.apk
+*.aab
+
+# Asterisk / GSM gateway runtime files
+gsm-gateway-asterisk/recordings/
+gsm-gateway-asterisk/keys/
+
+# OS & IDE
+.DS_Store
+.idea/
+*.iml
+
