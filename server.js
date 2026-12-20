@@ -248,6 +248,10 @@ app.post('/api/calls/upload-recording', upload.single('recording'), async (req, 
   const proto = req.headers['x-forwarded-proto'] ? req.headers['x-forwarded-proto'].split(',')[0].trim() : 'http';
   const publicBridgeBase = (process.env.PUBLIC_BRIDGE_URL || `${proto}://${req.headers.host}`).replace(/\/+$/, '');
   const fullRecUrl = req.file ? `${publicBridgeBase}/uploads/${req.file.filename}` : null;
+  const resolvedFrom = [fromSim, devEntry?.sims?.[0]?.label, deviceName]
+    .map((v) => String(v || '').match(/(\+?\d{10,15})/)?.[1] || '')
+    .find(Boolean) || fromSim || deviceName;
+
   try {
     const crmRes = await fetch(`${crmBase}/api/mobile-bridge/logs`, {
       method: 'POST',
@@ -256,7 +260,7 @@ app.post('/api/calls/upload-recording', upload.single('recording'), async (req, 
         userId: cleanUser,
         sourceType: pendingMeta.sourceType || 'LEAD',
         sourceId: pendingMeta.sourceId || 0,
-        fromNumber: fromSim || deviceName,
+        fromNumber: resolvedFrom,
         toNumber,
         direction,
         durationSec: Number(durationSec) || 0,
