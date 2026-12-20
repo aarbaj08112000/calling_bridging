@@ -245,7 +245,8 @@ app.post('/api/calls/upload-recording', upload.single('recording'), async (req, 
 
   // Sync directly to crm_Management MySQL call_logs
   const crmBase = (process.env.CRM_BASE_URL || 'http://127.0.0.1:3000').replace(/\/+$/, '');
-  const publicBridgeBase = (process.env.PUBLIC_BRIDGE_URL || `http://${req.headers.host}`).replace(/\/+$/, '');
+  const proto = req.headers['x-forwarded-proto'] ? req.headers['x-forwarded-proto'].split(',')[0].trim() : 'http';
+  const publicBridgeBase = (process.env.PUBLIC_BRIDGE_URL || `${proto}://${req.headers.host}`).replace(/\/+$/, '');
   const fullRecUrl = req.file ? `${publicBridgeBase}/uploads/${req.file.filename}` : null;
   try {
     const crmRes = await fetch(`${crmBase}/api/mobile-bridge/logs`, {
