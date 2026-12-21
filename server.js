@@ -69,9 +69,136 @@ const pairingTokens = new Map();
 // Connected CRM browser clients: Set<{ ws, userId, role }>
 const crmClients = new Set();
 
-// Connected Android devices: deviceId -> { ws, userId, deviceId, deviceName, sims, callState, activeNumber, connectedAt }
+// Connected Android devices: deviceId -> { ws, userId, deviceId, deviceName, sims, callState, activeNumber, connectedAt, divertConfig, activeForward, forwardStatus, lastForwardSentAt }
 const deviceClients = new Map();
 const recentUploadKeys = new Map();
+let divertRecomputeTimer = null;
+
+function cleanForwardNumber(raw) {
+  const digits = String(raw || '').replace(/\D/g, '');
+  if (digits.length === 12 && digits.startsWith('91')) return digits.slice(2);
+  if (digits.length === 11 && digits.startsWith('0')) return digits.slice(1);
+  return digits.length >= 10 ? digits.slice(-10) : '';
+}
+
+function extractDevicePhoneNumber(device) {
+  if (!device) return '';
+  for (const s of device.sims || []) {
+    const num = cleanForwardNumber(s?.label || '');
+    if (num.length >= 10) return num;
+  }
+  const fromName = cleanForwardNumber(device.deviceName || '');
+  return fromName.length >= 10 ? fromName : '';
+}
+
+function getAllPoolDevicesSnapshot() {
+  return Array.from(deviceClients.values())
+    .filter((d) => d.ws && d.ws.readyState === WebSocket.OPEN)
+    .map((d) => ({
+      userId: d.userId,
+      deviceId: d.deviceId,
+      deviceName: d.deviceName,
+      phoneNumber: extractDevicePhoneNumber(d),
+      callState: d.callState || 'IDLE',
+      divertConfig: d.divertConfig || { mode: 'SMART_BUSY', directTargetDeviceId: '', directTargetNumber: '' },
+      activeForward: d.activeForward || null,
+      forwardStatus: d.forwardStatus || '',
+    }));
+}
+
+function sendForwardCommand(device, forwardType, targetNumber, targetLabel) {
+  if (!device || !device.ws || device.ws.readyState !== WebSocket.OPEN) return;
+  const current = device.activeForward;
+  if (current && current.forwardType === forwardType && current.targetNumber === targetNumber) {
+    return;
+  }
+  const now = Date.now();
+  if (device.lastForwardSentAt && now - device.lastForwardSentAt < 2500) {
+    scheduleRecomputeSmartDiversions(1500);
+    return;
+  }
+  const firstSim = (device.sims && device.sims[0]) || { simId: 'default' };
+  device.lastForwardSentAt = now;
+  device.activeForward =
+    forwardType === 'CANCEL_ALL' || forwardType === 'CANCEL_BUSY'
+      ? null
+      : { forwardType, targetNumber, targetLabel: targetLabel || targetNumber };
+
+  device.ws.send(
+    JSON.stringify({
+      type: 'SET_FORWARD',
+      forwardType,
+      targetNumber,
+      simId: firstSim.simId || 'default',
+    })
+  );
+}
+
+function recomputeSmartDiversions() {
+  const onlineDevices = Array.from(deviceClients.values()).filter(
+    (d) => d.ws && d.ws.readyState === WebSocket.OPEN
+  );
+  const idlePool = onlineDevices.filter((d) => d.callState === 'IDLE' && extractDevicePhoneNumber(d));
+
+  onlineDevices.forEach((dev, idx) => {
+    const myPhone = extractDevicePhoneNumber(dev);
+    const cfg = dev.divertConfig || { mode: 'SMART_BUSY', directTargetDeviceId: '', directTargetNumber: '' };
+
+    if (!myPhone) return;
+
+    if (cfg.mode === 'OFF') {
+      if (dev.activeForward) {
+        sendForwardCommand(dev, 'CANCEL_ALL', '', '');
+      }
+      return;
+    }
+
+    if (cfg.mode === 'DIRECT') {
+      const targetDev = cfg.directTargetDeviceId ? deviceClients.get(cfg.directTargetDeviceId) : null;
+      const targetNum = cleanForwardNumber(
+        (targetDev && extractDevicePhoneNumber(targetDev)) || cfg.directTargetNumber || ''
+      );
+      if (targetNum && targetNum !== myPhone) {
+        sendForwardCommand(dev, 'UNCONDITIONAL', targetNum, targetDev?.deviceName || targetNum);
+      } else if (dev.activeForward) {
+        sendForwardCommand(dev, 'CANCEL_ALL', '', '');
+      }
+      return;
+    }
+
+    // SMART_BUSY: rotate through onlineDevices after idx to pick the next IDLE device != dev
+    let chosen = null;
+    for (let offset = 1; offset < onlineDevices.length; offset++) {
+      const candidate = onlineDevices[(idx + offset) % onlineDevices.length];
+      const candPhone = extractDevicePhoneNumber(candidate);
+      if (candidate.deviceId !== dev.deviceId && candidate.callState === 'IDLE' && candPhone && candPhone !== myPhone) {
+        chosen = { device: candidate, phone: candPhone };
+        break;
+      }
+    }
+    if (!chosen && idlePool.length > 0) {
+      const fallback = idlePool.find((c) => c.deviceId !== dev.deviceId && extractDevicePhoneNumber(c) !== myPhone);
+      if (fallback) {
+        chosen = { device: fallback, phone: extractDevicePhoneNumber(fallback) };
+      }
+    }
+
+    if (chosen) {
+      sendForwardCommand(dev, 'BUSY', chosen.phone, chosen.device.deviceName);
+    } else if (dev.activeForward) {
+      sendForwardCommand(dev, 'CANCEL_BUSY', '', '');
+    }
+  });
+}
+
+function scheduleRecomputeSmartDiversions(delayMs = 1200) {
+  if (divertRecomputeTimer) clearTimeout(divertRecomputeTimer);
+  divertRecomputeTimer = setTimeout(() => {
+    divertRecomputeTimer = null;
+    recomputeSmartDiversions();
+    sendDevicesSnapshotToAll();
+  }, delayMs);
+}
 
 function broadcastToUser(userId, payload) {
   const msg = JSON.stringify(payload);
@@ -89,20 +216,26 @@ function getDevicesSnapshotForUser(userId) {
       userId: d.userId,
       deviceId: d.deviceId,
       deviceName: d.deviceName,
+      phoneNumber: extractDevicePhoneNumber(d),
       sims: d.sims || [],
       callState: d.callState || 'IDLE',
       activeNumber: d.activeNumber || '',
       connectedAt: d.connectedAt,
+      divertConfig: d.divertConfig || { mode: 'SMART_BUSY', directTargetDeviceId: '', directTargetNumber: '' },
+      activeForward: d.activeForward || null,
+      forwardStatus: d.forwardStatus || '',
     }));
 }
 
 function sendDevicesSnapshotToAll() {
+  const pool = getAllPoolDevicesSnapshot();
   for (const client of crmClients) {
     if (client.ws.readyState === WebSocket.OPEN) {
       client.ws.send(
         JSON.stringify({
           type: 'DEVICES_UPDATED',
           devices: getDevicesSnapshotForUser(client.userId, client.role),
+          pool,
         })
       );
     }
@@ -372,6 +505,10 @@ wss.on('connection', (ws, req) => {
       callState: 'IDLE',
       activeNumber: '',
       connectedAt: new Date().toISOString(),
+      divertConfig: { mode: 'SMART_BUSY', directTargetDeviceId: '', directTargetNumber: '' },
+      activeForward: null,
+      forwardStatus: '',
+      lastForwardSentAt: 0,
     });
 
     broadcastToUser(userId, {
@@ -390,6 +527,7 @@ wss.on('connection', (ws, req) => {
           if (entry) {
             entry.sims = msg.sims || [];
             entry.deviceName = msg.deviceName || entry.deviceName;
+            scheduleRecomputeSmartDiversions(400);
             sendDevicesSnapshotToAll();
           }
         } else if (msg.type === 'CALL_STATE') {
@@ -404,6 +542,7 @@ wss.on('connection', (ws, req) => {
             entry.callState = normalized;
             entry.activeNumber = normalized === 'IDLE' ? '' : (msg.number || entry.activeNumber || '');
           }
+          scheduleRecomputeSmartDiversions(1200);
           sendDevicesSnapshotToAll();
           broadcastToUser(entry?.userId || userId, {
             type: 'CALL_STATE',
@@ -416,6 +555,12 @@ wss.on('connection', (ws, req) => {
             simLabel: msg.simLabel || '',
             direction: msg.direction || '',
           });
+        } else if (msg.type === 'FORWARD_STATUS') {
+          const entry = deviceClients.get(deviceId);
+          if (entry) {
+            entry.forwardStatus = msg.message || (msg.ok ? 'Forwarding active' : 'Forwarding failed');
+            sendDevicesSnapshotToAll();
+          }
         }
       } catch (err) {
         console.error('Invalid device message:', err.message);
@@ -424,6 +569,7 @@ wss.on('connection', (ws, req) => {
 
     ws.on('close', () => {
       deviceClients.delete(deviceId);
+      scheduleRecomputeSmartDiversions(400);
       sendDevicesSnapshotToAll();
     });
   } else {
@@ -437,6 +583,7 @@ wss.on('connection', (ws, req) => {
       JSON.stringify({
         type: 'DEVICES_UPDATED',
         devices: getDevicesSnapshotForUser(userId, userRole),
+        pool: getAllPoolDevicesSnapshot(),
       })
     );
 
@@ -505,6 +652,18 @@ wss.on('connection', (ws, req) => {
             target.ws.send(JSON.stringify(msg));
           } else {
             ws.send(JSON.stringify({ type: 'ERROR', message: 'Target Android device is offline.' }));
+          }
+        } else if (msg.type === 'SET_DIVERT_CONFIG') {
+          const target = deviceClients.get(msg.deviceId);
+          if (target && (userRole === 'admin' || target.userId === userId)) {
+            target.divertConfig = {
+              mode: ['SMART_BUSY', 'DIRECT', 'OFF'].includes(msg.mode) ? msg.mode : 'SMART_BUSY',
+              directTargetDeviceId: msg.directTargetDeviceId || '',
+              directTargetNumber: msg.directTargetNumber || '',
+            };
+            target.lastForwardSentAt = 0;
+            recomputeSmartDiversions();
+            sendDevicesSnapshotToAll();
           }
         }
       } catch (err) {
