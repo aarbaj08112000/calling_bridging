@@ -108,16 +108,22 @@ function getAllPoolDevicesSnapshot() {
 
 function sendForwardCommand(device, forwardType, targetNumber, targetLabel) {
   if (!device || !device.ws || device.ws.readyState !== WebSocket.OPEN) return;
+  // Cannot dial USSD/shortcodes while the phone is ringing or on an active call
+  if (device.callState && device.callState !== 'IDLE') {
+    return;
+  }
+  const force = Boolean(device.forceNextForward);
   const current = device.activeForward;
-  if (current && current.forwardType === forwardType && current.targetNumber === targetNumber) {
+  if (!force && current && current.forwardType === forwardType && current.targetNumber === targetNumber) {
     return;
   }
   const now = Date.now();
-  if (device.lastForwardSentAt && now - device.lastForwardSentAt < 2500) {
+  if (!force && device.lastForwardSentAt && now - device.lastForwardSentAt < 2500) {
     scheduleRecomputeSmartDiversions(1500);
     return;
   }
   const firstSim = (device.sims && device.sims[0]) || { simId: 'default' };
+  device.forceNextForward = false;
   device.lastForwardSentAt = now;
   device.activeForward =
     forwardType === 'CANCEL_ALL' || forwardType === 'CANCEL_BUSY'
@@ -130,6 +136,7 @@ function sendForwardCommand(device, forwardType, targetNumber, targetLabel) {
       forwardType,
       targetNumber,
       simId: firstSim.simId || 'default',
+      force,
     })
   );
 }
@@ -470,6 +477,10 @@ const server = http.createServer(app);
 const wss = new WebSocket.Server({ server });
 
 wss.on('connection', (ws, req) => {
+  ws.isAlive = true;
+  ws.on('pong', () => {
+    ws.isAlive = true;
+  });
   const url = new URL(req.url, `http://${req.headers.host}`);
   const role = url.searchParams.get('role') || 'crm';
 
@@ -661,6 +672,8 @@ wss.on('connection', (ws, req) => {
               directTargetDeviceId: msg.directTargetDeviceId || '',
               directTargetNumber: msg.directTargetNumber || '',
             };
+            target.activeForward = null;
+            target.forceNextForward = true;
             target.lastForwardSentAt = 0;
             recomputeSmartDiversions();
             sendDevicesSnapshotToAll();
@@ -675,6 +688,23 @@ wss.on('connection', (ws, req) => {
       crmClients.delete(clientObj);
     });
   }
+});
+
+// Keep WebSockets alive through reverse proxies (Hostinger LiteSpeed / Nginx)
+const heartbeatInterval = setInterval(() => {
+  wss.clients.forEach((client) => {
+    if (client.isAlive === false) {
+      return client.terminate();
+    }
+    client.isAlive = false;
+    try {
+      client.ping();
+    } catch (_e) {}
+  });
+}, 20000);
+
+wss.on('close', () => {
+  clearInterval(heartbeatInterval);
 });
 
 server.listen(PORT, () => {
