@@ -419,22 +419,69 @@ app.post('/api/calls/upload-recording', upload.single('recording'), async (req, 
   res.json({ ok: true, call: record });
 });
 
-// Attach a manually shared recording (e.g. from Google Dialer) to the latest call
-app.post('/api/calls/attach-latest-recording', upload.single('recording'), (req, res) => {
+// Attach a manually shared/uploaded recording to the latest call of this user/device
+app.post('/api/calls/attach-latest-recording', upload.single('recording'), async (req, res) => {
   if (!req.file) {
     return res.status(400).json({ ok: false, message: 'No recording file provided' });
   }
   const userId = (req.body.userId || '').trim().toLowerCase();
+  const deviceId = (req.body.deviceId || '').trim();
+  const proto = req.headers['x-forwarded-proto'] ? req.headers['x-forwarded-proto'].split(',')[0].trim() : 'http';
+  const publicBridgeBase = (process.env.PUBLIC_BRIDGE_URL || `${proto}://${req.headers.host}`).replace(/\/+$/, '');
+  const fullRecUrl = `${publicBridgeBase}/uploads/${req.file.filename}`;
+
   const calls = readCalls();
-  const idx = userId ? calls.findIndex((c) => c.userId === userId) : 0;
-  if (idx < 0 || calls.length === 0) {
-    return res.status(404).json({ ok: false, message: 'No calls found to attach recording to' });
+  let idx = -1;
+  if (deviceId && userId) {
+    idx = calls.findIndex((c) => c.deviceId === deviceId && c.userId === userId);
   }
-  calls[idx].recordingUrl = `/uploads/${req.file.filename}`;
-  calls[idx].recordingFilename = req.file.filename;
-  fs.writeFileSync(CALLS_FILE, JSON.stringify(calls, null, 2), 'utf8');
-  broadcastToUser(calls[idx].userId || 'default', { type: 'CALL_LOGGED', call: calls[idx] });
-  res.json({ ok: true, call: calls[idx] });
+  if (idx < 0 && deviceId) {
+    idx = calls.findIndex((c) => c.deviceId === deviceId);
+  }
+  if (idx < 0 && userId) {
+    idx = calls.findIndex((c) => c.userId === userId);
+  }
+  if (idx < 0 && calls.length > 0 && !userId && !deviceId) {
+    idx = 0;
+  }
+
+  let matchedCall = null;
+  if (idx >= 0) {
+    calls[idx].recordingUrl = `/uploads/${req.file.filename}`;
+    calls[idx].recordingFilename = req.file.filename;
+    fs.writeFileSync(CALLS_FILE, JSON.stringify(calls, null, 2), 'utf8');
+    matchedCall = calls[idx];
+  }
+
+  const resolvedUserId = matchedCall?.userId || userId;
+  let crmSynced = false;
+  if (resolvedUserId) {
+    const crmBase = (process.env.CRM_BASE_URL || 'http://127.0.0.1:3000').replace(/\/+$/, '');
+    try {
+      const crmRes = await fetch(`${crmBase}/api/mobile-bridge/logs`, {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          id: matchedCall?.crmLogId || null,
+          userId: resolvedUserId,
+          recordingUrl: fullRecUrl,
+        }),
+      });
+      const crmData = await crmRes.json().catch(() => ({}));
+      crmSynced = Boolean(crmRes.ok && crmData?.success);
+    } catch (err) {
+      console.error('CRM recording attach sync error:', err.message);
+    }
+  }
+
+  if (!matchedCall && !crmSynced) {
+    return res.status(404).json({ ok: false, message: 'No recent call found to attach recording to' });
+  }
+
+  if (matchedCall) {
+    broadcastToUser(resolvedUserId || 'default', { type: 'CALL_LOGGED', call: matchedCall });
+  }
+  res.json({ ok: true, recordingUrl: fullRecUrl, crmSynced, call: matchedCall });
 });
 
 // Option B: Asterisk / GSM Gateway CDR + recording webhook
