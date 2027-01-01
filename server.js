@@ -69,8 +69,9 @@ const pairingTokens = new Map();
 // Connected CRM browser clients: Set<{ ws, userId, role }>
 const crmClients = new Set();
 
-// Connected Android devices: deviceId -> { ws, userId, deviceId, deviceName, sims, callState, activeNumber, connectedAt, divertConfig, activeForward, forwardStatus, lastForwardSentAt }
+// Connected Android devices: deviceId -> { ws, userId, userName, deviceId, deviceName, sims, callState, activeNumber, connectedAt, divertConfig, activeForward, forwardStatus, lastForwardSentAt }
 const deviceClients = new Map();
+const userDisplayNames = new Map();
 const recentUploadKeys = new Map();
 let divertRecomputeTimer = null;
 
@@ -96,6 +97,7 @@ function getAllPoolDevicesSnapshot() {
     .filter((d) => d.ws && d.ws.readyState === WebSocket.OPEN)
     .map((d) => ({
       userId: d.userId,
+      userName: d.userName || userDisplayNames.get(d.userId) || d.deviceName,
       deviceId: d.deviceId,
       deviceName: d.deviceName,
       phoneNumber: extractDevicePhoneNumber(d),
@@ -272,9 +274,11 @@ app.post('/api/pairing/create', (req, res) => {
     return res.status(409).json({ ok: false, message: 'Only 1 phone can be bound per user. Unbind the current phone first.' });
   }
   const pairToken = Math.random().toString(36).substring(2, 8).toUpperCase();
+  const displayName = (req.body.displayName || '').trim();
+  if (displayName) userDisplayNames.set(userId, displayName);
   pairingTokens.set(pairToken, {
     userId,
-    displayName: req.body.displayName || userId,
+    displayName: displayName || userId,
     expiresAt: Date.now() + 15 * 60 * 1000,
   });
   res.json({ ok: true, pairToken, userId });
@@ -537,13 +541,16 @@ wss.on('connection', (ws, req) => {
     const pairToken = (url.searchParams.get('pairToken') || '').trim().toUpperCase();
     let userId = (url.searchParams.get('userId') || '').trim().toLowerCase();
 
+    let pairedDisplayName = '';
     if (pairToken && pairingTokens.has(pairToken)) {
       const entry = pairingTokens.get(pairToken);
       if (entry.expiresAt >= Date.now()) {
         userId = entry.userId;
+        pairedDisplayName = entry.displayName || '';
       }
     }
     if (!userId) userId = 'default';
+    if (pairedDisplayName) userDisplayNames.set(userId, pairedDisplayName);
 
     const existingForUser = Array.from(deviceClients.values()).find(
       (d) => d.userId === userId && d.deviceId !== deviceId && d.ws.readyState === WebSocket.OPEN
@@ -557,6 +564,7 @@ wss.on('connection', (ws, req) => {
     deviceClients.set(deviceId, {
       ws,
       userId,
+      userName: pairedDisplayName || userDisplayNames.get(userId) || deviceName,
       deviceId,
       deviceName,
       sims: [],
@@ -634,16 +642,27 @@ wss.on('connection', (ws, req) => {
     // CRM web client
     const userId = (url.searchParams.get('userId') || 'default').trim().toLowerCase();
     const userRole = url.searchParams.get('userRole') || (userId === 'admin' ? 'admin' : 'sales');
+    const userName = (url.searchParams.get('userName') || '').trim();
+    if (userName) {
+      userDisplayNames.set(userId, userName);
+      for (const dev of deviceClients.values()) {
+        if (dev.userId === userId) dev.userName = userName;
+      }
+    }
     const clientObj = { ws, userId, role: userRole };
     crmClients.add(clientObj);
 
-    ws.send(
-      JSON.stringify({
-        type: 'DEVICES_UPDATED',
-        devices: getDevicesSnapshotForUser(userId, userRole),
-        pool: getAllPoolDevicesSnapshot(),
-      })
-    );
+    if (userName) {
+      sendDevicesSnapshotToAll();
+    } else {
+      ws.send(
+        JSON.stringify({
+          type: 'DEVICES_UPDATED',
+          devices: getDevicesSnapshotForUser(userId, userRole),
+          pool: getAllPoolDevicesSnapshot(),
+        })
+      );
+    }
 
     ws.on('message', (raw) => {
       try {
@@ -704,7 +723,7 @@ wss.on('connection', (ws, req) => {
           } else {
             ws.send(JSON.stringify({ type: 'ERROR', message: 'No bound phone is online for your user.' }));
           }
-        } else if (['ANSWER', 'HANGUP', 'MUTE'].includes(msg.type)) {
+        } else if (['ANSWER', 'HANGUP', 'MUTE', 'ADD_CALL'].includes(msg.type)) {
           const target = deviceClients.get(msg.deviceId);
           if (target && (userRole === 'admin' || target.userId === userId) && target.ws.readyState === WebSocket.OPEN) {
             target.ws.send(JSON.stringify(msg));
