@@ -627,6 +627,13 @@ wss.on('connection', (ws, req) => {
             entry.forwardStatus = msg.message || (msg.ok ? 'Forwarding active' : 'Forwarding failed');
             sendDevicesSnapshotToAll();
           }
+        } else if (msg.type === 'ADD_CALL_STATUS') {
+          const entry = deviceClients.get(deviceId);
+          broadcastToUser(entry?.userId || userId, {
+            type: 'ADD_CALL_STATUS',
+            ok: Boolean(msg.ok),
+            message: msg.message || '',
+          });
         }
       } catch (err) {
         console.error('Invalid device message:', err.message);
